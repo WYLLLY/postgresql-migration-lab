@@ -1,0 +1,28 @@
+from fastapi.testclient import TestClient
+
+from migration_lab.api import build_app
+from test_core_db import dsn  # noqa: F401 - reuse the isolated integration fixture
+
+
+def test_http_strict_legacy_v1_and_v2_canonical_payload(dsn, monkeypatch):  # noqa: F811
+    from migration_lab import db
+
+    db.bootstrap(dsn, 2)
+    monkeypatch.setenv("MIGRATION_LAB_DSN", dsn)
+    with TestClient(build_app("v1")) as v1, TestClient(build_app("v2")) as v2:
+        assert v1.get("/health").json() == {"status": "ok"}
+        assert v1.get("/v2/accounts/1").status_code == 404
+        assert v2.get("/v1/accounts/1").status_code == 404
+        url1, url2 = "/v1/accounts/1", "/v2/accounts/1"
+        for value in (1.25, 1, True, "1.234", "1e2", "1,23"):
+            assert v1.put(url1, json={"mutation_id": "id", "amount_eur": value}).status_code == 422
+        for value in ("125", 125.0, False):
+            assert v2.put(url2, json={"mutation_id": "id", "amount_cents": value}).status_code == 422
+        created = v1.put(url1, json={"mutation_id": "id", "amount_eur": "1.25"})
+        assert created.status_code == 200
+        assert created.json() == {"mutation_id": "id", "account_id": 1, "amount_cents": 125, "version": 1}
+        assert v2.put(url2, json={"mutation_id": "id", "amount_cents": 125}).json() == created.json()
+        assert v2.put(url2, json={"mutation_id": "id", "amount_cents": 999}).status_code == 409
+        assert v2.get(url2).json()["amount_eur"] == "1.25"
+        assert v2.get(url2).json()["source"] == "legacy"
+        assert v1.get("/v1/accounts/8").status_code == 404

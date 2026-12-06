@@ -81,3 +81,38 @@ def test_exact_decimal(raw, expected):
 def test_malformed_decimal_rejected(raw):
     with pytest.raises(ValueError):
         db.parse_eur(raw)
+
+
+def test_expand_dual_writes_without_backfill_or_v1_schema_dependency(dsn):
+    db.bootstrap(dsn, 3)
+    db.expand(dsn)
+    db.expand(dsn)
+    assert db.phase(dsn) == "expanded"
+    assert db.read(dsn, 2, use_cents=True)["source"] == "legacy"
+    db.mutate(dsn, "after-expand", 2, -17)
+    with db.connect(dsn) as c:
+        persisted = c.execute("SELECT id,amount_cents,version FROM accounts ORDER BY id").fetchall()
+    assert persisted == [{"id": 1, "amount_cents": None, "version": 0},
+                         {"id": 2, "amount_cents": -17, "version": 1},
+                         {"id": 3, "amount_cents": None, "version": 0}]
+
+
+def test_expand_respects_ddl_lock_budget_and_leaves_phase_atomic(dsn):
+    from time import monotonic
+    from psycopg.errors import LockNotAvailable
+
+    db.bootstrap(dsn, 1)
+    with db.connect(dsn) as blocker:
+        blocker.execute("LOCK TABLE accounts IN ACCESS SHARE MODE")
+        started = monotonic()
+        with pytest.raises(LockNotAvailable):
+            db.expand(dsn, lock_timeout_ms=100)
+        assert monotonic() - started < 2
+        assert db.phase(dsn) == "legacy"
+        assert db.read(dsn, 1)["amount_cents"] == 1
+        assert blocker.execute("""
+            SELECT count(*) AS n FROM information_schema.columns
+            WHERE table_schema=current_schema() AND table_name='accounts' AND column_name='amount_cents'
+        """).fetchone()["n"] == 0
+    db.expand(dsn)
+    assert db.phase(dsn) == "expanded"

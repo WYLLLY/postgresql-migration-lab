@@ -142,3 +142,36 @@ def read(dsn: str, account_id: int, use_cents: bool = False) -> dict:
             "account_id": row["id"], "version": row["version"], "amount_cents": cents,
             "amount_eur": format_eur(cents), "source": "cents" if from_cents else "legacy",
         }
+
+
+def _lock_budget(c, lock_timeout_ms: int) -> None:
+    _require_int(lock_timeout_ms, 1, 10000, "lock_timeout_ms")
+    c.execute("SELECT set_config('lock_timeout', %s, true)", (f"{lock_timeout_ms}ms",))
+
+
+def _expand(c) -> bool:
+    if _phase(c, lock=True) != "legacy":
+        return False
+    c.execute("ALTER TABLE accounts ADD COLUMN amount_cents bigint")
+    c.execute("""
+        CREATE FUNCTION lab_derive_cents() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.amount_cents := (NEW.amount_eur * 100)::bigint;
+            RETURN NEW;
+        END
+        $$
+    """)
+    c.execute("""
+        CREATE TRIGGER lab_accounts_canonical_eur
+        BEFORE INSERT OR UPDATE ON accounts
+        FOR EACH ROW EXECUTE FUNCTION lab_derive_cents()
+    """)
+    c.execute("UPDATE migration_state SET phase='expanded' WHERE singleton")
+    return True
+
+
+def expand(dsn: str, *, lock_timeout_ms: int = 250) -> None:
+    """Add a nullable cents field and bridge, or leave no change on timeout."""
+    with connect(dsn) as c:
+        _lock_budget(c, lock_timeout_ms)
+        _expand(c)
