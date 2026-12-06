@@ -175,3 +175,40 @@ def expand(dsn: str, *, lock_timeout_ms: int = 250) -> None:
     with connect(dsn) as c:
         _lock_budget(c, lock_timeout_ms)
         _expand(c)
+
+
+def backfill_batch(dsn: str, batch_size: int) -> int:
+    """Commit a short batch of rows currently available; zero does not prove parity."""
+    _require_int(batch_size, 1, 100000, "batch_size")
+    with connect(dsn) as c:
+        if _phase(c) == "legacy":
+            raise MigrationNotReady("expand before backfill")
+        update = c.execute("""
+            WITH batch AS (
+                SELECT id FROM accounts
+                WHERE amount_cents IS NULL
+                ORDER BY id LIMIT %s FOR UPDATE SKIP LOCKED
+            )
+            UPDATE accounts AS account
+            SET amount_cents=(account.amount_eur * 100)::bigint
+            FROM batch WHERE account.id=batch.id
+        """, (batch_size,))
+        return update.rowcount
+
+
+def _validate(c, active_phase: str) -> dict:
+    if active_phase == "legacy":
+        return c.execute("SELECT count(*) AS total, count(*) AS missing, 0::bigint AS mismatched FROM accounts").fetchone()
+    return c.execute("""
+        SELECT count(*) AS total,
+            count(*) FILTER (WHERE amount_cents IS NULL) AS missing,
+            count(*) FILTER (WHERE amount_cents IS NOT NULL AND amount_cents <> (amount_eur * 100)::bigint)
+                AS mismatched
+        FROM accounts
+    """).fetchone()
+
+
+def validate(dsn: str) -> dict:
+    """Read direct parity from an MVCC snapshot, independently of batching."""
+    with connect(dsn) as c:
+        return _validate(c, _phase(c))

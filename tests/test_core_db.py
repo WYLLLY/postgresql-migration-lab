@@ -116,3 +116,35 @@ def test_expand_respects_ddl_lock_budget_and_leaves_phase_atomic(dsn):
         """).fetchone()["n"] == 0
     db.expand(dsn)
     assert db.phase(dsn) == "expanded"
+
+
+def test_skip_locked_zero_batch_is_not_completion_and_restart_drains(dsn):
+    db.bootstrap(dsn, 3)
+    db.expand(dsn)
+    with db.connect(dsn) as blocker:
+        blocker.execute("SELECT id FROM accounts ORDER BY id FOR UPDATE")
+        assert db.backfill_batch(dsn, 2) == 0
+        assert db.validate(dsn) == {"total": 3, "missing": 3, "mismatched": 0}
+    assert db.backfill_batch(dsn, 2) == 2  # A separate committed transaction.
+    assert db.validate(dsn)["missing"] == 1
+    assert db.backfill_batch(dsn, 2) == 1  # A new connection resumes by checking remaining NULLs.
+    assert db.backfill_batch(dsn, 2) == 0
+    assert db.validate(dsn) == {"total": 3, "missing": 0, "mismatched": 0}
+    with db.connect(dsn) as c:
+        assert c.execute("SELECT sum(version) AS versions FROM accounts").fetchone()["versions"] == 0
+        assert c.execute("SELECT count(*) AS receipts FROM mutation_receipts").fetchone()["receipts"] == 0
+
+
+def test_independent_parity_detects_missing_and_nonmissing_drift(dsn):
+    db.bootstrap(dsn, 3)
+    assert db.validate(dsn) == {"total": 3, "missing": 3, "mismatched": 0}
+    db.expand(dsn)
+    assert db.backfill_batch(dsn, 3) == 3
+    with db.connect(dsn) as c:
+        c.execute("ALTER TABLE accounts DISABLE TRIGGER lab_accounts_canonical_eur")
+        c.execute("UPDATE accounts SET amount_cents=NULL WHERE id=1")
+        c.execute("UPDATE accounts SET amount_cents=-1 WHERE id=2")
+        c.execute("ALTER TABLE accounts ENABLE TRIGGER lab_accounts_canonical_eur")
+    assert db.validate(dsn) == {"total": 3, "missing": 1, "mismatched": 1}
+    assert db.backfill_batch(dsn, 3) == 1
+    assert db.validate(dsn) == {"total": 3, "missing": 0, "mismatched": 1}
