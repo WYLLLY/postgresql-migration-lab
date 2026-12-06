@@ -17,7 +17,7 @@ authentication deliberately; never run it on a shared or production server.
 docker compose up -d --wait db
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt -c requirements-lock.txt
 export MIGRATION_LAB_TEST_DSN=postgresql://postgres@127.0.0.1:55439/migration_lab_core
 python -m pytest -q -rs
 ```
