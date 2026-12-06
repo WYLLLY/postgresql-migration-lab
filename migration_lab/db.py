@@ -1,0 +1,144 @@
+"""Transactional data access and forward-compatible migration stages."""
+import re
+from decimal import Decimal, localcontext
+
+import psycopg
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg.rows import dict_row
+
+MAX_CENTS = 10**18 - 1
+MAX_ID = 2**63 - 1
+EUR = re.compile(r"-?(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,2})?")
+MUTATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+class UnknownAccount(LookupError):
+    """The account ID has no seeded row."""
+
+
+class IdempotencyConflict(ValueError):
+    """A mutation ID was previously committed with a different payload."""
+
+
+class MigrationNotReady(RuntimeError):
+    """The requested migration phase is not safe yet."""
+
+
+def connect(dsn: str):
+    """Only allow explicit loopback access to a named disposable database."""
+    address = conninfo_to_dict(dsn)
+    host = address.get("host")
+    if host not in ("127.0.0.1", "::1", "localhost") or address.get("service"):
+        raise ValueError("use an explicit loopback PostgreSQL DSN")
+    hostaddr = "127.0.0.1" if host == "localhost" else host
+    if address.get("hostaddr") not in (None, hostaddr):
+        raise ValueError("hostaddr must match the loopback address")
+    if not re.fullmatch(r"migration_lab(?:_[a-z0-9_]+)?", address.get("dbname", "")):
+        raise ValueError("use a dedicated migration_lab database")
+    return psycopg.connect(make_conninfo(dsn, hostaddr=hostaddr, connect_timeout=3), row_factory=dict_row)
+
+
+def _require_int(value: int, low: int, high: int, label: str) -> None:
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{label} must be an integer in [{low}, {high}]")
+
+
+def parse_eur(value: str) -> int:
+    if not isinstance(value, str) or EUR.fullmatch(value) is None:
+        raise ValueError("amount_eur must be a plain decimal string with at most two fractional digits")
+    with localcontext() as ctx:
+        ctx.prec = 30
+        return int(Decimal(value) * 100)
+
+
+def format_eur(cents: int) -> str:
+    _require_int(cents, -MAX_CENTS, MAX_CENTS, "amount_cents")
+    with localcontext() as ctx:
+        ctx.prec = 30
+        return f"{Decimal(cents) / 100:.2f}"
+
+
+def bootstrap(dsn: str, rows: int) -> None:
+    _require_int(rows, 1, 1_000_000, "rows")
+    with connect(dsn) as c:
+        c.execute("""
+            CREATE TABLE accounts (
+                id bigint PRIMARY KEY CHECK (id > 0),
+                amount_eur numeric(18,2) NOT NULL,
+                version bigint NOT NULL DEFAULT 0 CHECK (version >= 0)
+            )
+        """)
+        c.execute("""
+            CREATE TABLE mutation_receipts (
+                mutation_id text PRIMARY KEY,
+                account_id bigint NOT NULL REFERENCES accounts(id),
+                amount_cents bigint NOT NULL CHECK (amount_cents BETWEEN -999999999999999999 AND 999999999999999999),
+                version bigint NOT NULL CHECK (version > 0),
+                UNIQUE(account_id, version)
+            )
+        """)
+        c.execute("""
+            CREATE TABLE migration_state (
+                singleton boolean PRIMARY KEY CHECK (singleton),
+                phase text NOT NULL CHECK (phase IN ('legacy','expanded','cents'))
+            )
+        """)
+        c.execute("INSERT INTO migration_state VALUES (true, 'legacy')")
+        c.execute("INSERT INTO accounts(id,amount_eur) SELECT n, n::numeric / 100 FROM generate_series(1,%s) AS n",
+                  (rows,))
+
+
+def _phase(c, *, lock: bool = False) -> str:
+    suffix = " FOR UPDATE" if lock else ""
+    row = c.execute("SELECT phase FROM migration_state WHERE singleton" + suffix).fetchone()
+    if row is None:
+        raise MigrationNotReady("missing migration state")
+    return row["phase"]
+
+
+def phase(dsn: str) -> str:
+    with connect(dsn) as c:
+        return _phase(c)
+
+
+def mutate(dsn: str, mutation_id: str, account_id: int, amount_cents: int) -> dict:
+    if not isinstance(mutation_id, str) or MUTATION_ID.fullmatch(mutation_id) is None:
+        raise ValueError("invalid mutation_id")
+    _require_int(account_id, 1, MAX_ID, "account_id")
+    canonical = Decimal(format_eur(amount_cents))
+    with connect(dsn) as c:
+        # A hash collision only serializes otherwise independent mutation IDs.
+        c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (mutation_id,))
+        existing = c.execute("SELECT * FROM mutation_receipts WHERE mutation_id=%s", (mutation_id,)).fetchone()
+        if existing is not None:
+            if (existing["account_id"], existing["amount_cents"]) != (account_id, amount_cents):
+                raise IdempotencyConflict("mutation_id already committed with another payload")
+            return existing
+        account = c.execute("""
+            UPDATE accounts SET amount_eur=%s, version=version+1
+            WHERE id=%s RETURNING version
+        """, (canonical, account_id)).fetchone()
+        if account is None:
+            raise UnknownAccount(account_id)
+        return c.execute("""
+            INSERT INTO mutation_receipts(mutation_id,account_id,amount_cents,version)
+            VALUES (%s,%s,%s,%s) RETURNING mutation_id,account_id,amount_cents,version
+        """, (mutation_id, account_id, amount_cents, account["version"])).fetchone()
+
+
+def read(dsn: str, account_id: int, use_cents: bool = False) -> dict:
+    _require_int(account_id, 1, MAX_ID, "account_id")
+    with connect(dsn) as c:
+        from_cents = use_cents and _phase(c) == "cents"
+        amount = "amount_cents" if from_cents else "amount_eur"
+        row = c.execute(f"SELECT id,version,{amount} AS amount FROM accounts WHERE id=%s",
+                        (account_id,)).fetchone()
+        if row is None:
+            raise UnknownAccount(account_id)
+        if row["amount"] is None:
+            raise MigrationNotReady("validated cents value unexpectedly missing")
+        cents = row["amount"] if from_cents else parse_eur(str(row["amount"]))
+        return {
+            "account_id": row["id"], "version": row["version"], "amount_cents": cents,
+            "amount_eur": format_eur(cents), "source": "cents" if from_cents else "legacy",
+        }

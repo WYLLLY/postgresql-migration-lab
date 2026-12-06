@@ -1,0 +1,83 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import uuid4
+import os
+
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+import pytest
+
+from migration_lab import db
+
+
+@pytest.fixture
+def dsn():
+    base = os.environ.get("MIGRATION_LAB_TEST_DSN")
+    if not base:
+        pytest.skip("Set MIGRATION_LAB_TEST_DSN to an explicitly disposable loopback PostgreSQL database")
+    schema = f"lab_test_{uuid4().hex}"
+    with db.connect(base) as connection:
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    try:
+        yield make_conninfo(base, options=f"-c search_path={schema}")
+    finally:
+        with db.connect(base) as connection:
+            connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_pre_expansion_legacy_reads_and_exact_receipt(dsn):
+    db.bootstrap(dsn, 4)
+    assert db.phase(dsn) == "legacy"
+    assert db.read(dsn, 4) == {
+        "account_id": 4, "amount_cents": 4, "amount_eur": "0.04", "version": 0, "source": "legacy",
+    }
+    receipt = db.mutate(dsn, "a", 4, -999_999_999_999_999_999)
+    assert receipt == {"mutation_id": "a", "account_id": 4, "amount_cents": -999_999_999_999_999_999, "version": 1}
+    assert db.read(dsn, 4)["amount_eur"] == "-9999999999999999.99"
+    assert db.mutate(dsn, "a", 4, receipt["amount_cents"]) == receipt
+    with pytest.raises(db.IdempotencyConflict):
+        db.mutate(dsn, "a", 4, 27)
+    with pytest.raises(db.UnknownAccount):
+        db.mutate(dsn, "missing", 9, 0)
+    with db.connect(dsn) as c:
+        assert c.execute("SELECT COUNT(*) AS n FROM mutation_receipts").fetchone()["n"] == 1
+
+
+def test_duplicate_overlapping_calls_and_distinct_concurrent_updates(dsn):
+    db.bootstrap(dsn, 1)
+    barrier = Barrier(8)
+
+    def call(i):
+        barrier.wait(timeout=5)
+        return db.mutate(dsn, "same" if i < 4 else f"unique-{i}", 1, 150 if i < 4 else i)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(call, range(8)))
+    assert results[:4] == [results[0]] * 4
+    unique = {result["mutation_id"]: result for result in results}
+    assert sorted(x["version"] for x in unique.values()) == [1, 2, 3, 4, 5]
+    last = max(unique.values(), key=lambda row: row["version"])
+    assert db.read(dsn, 1)["amount_cents"] == last["amount_cents"]
+    with db.connect(dsn) as c:
+        assert c.execute("SELECT COUNT(*) AS n FROM mutation_receipts").fetchone()["n"] == 5
+
+
+def test_remote_connections_and_boolean_amount_rejected():
+    with pytest.raises(ValueError):
+        db.connect("postgresql://postgres@example.invalid/migration_lab_elsewhere")
+    with pytest.raises(ValueError):
+        db.connect("host=127.0.0.1 hostaddr=192.0.2.1 dbname=migration_lab_test")
+    with pytest.raises(ValueError):
+        db.mutate("not parsed; should fail before connecting", "a", 1, True)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("1.2", 120), ("-0.01", -1), ("9999999999999999.99", 999999999999999999)])
+def test_exact_decimal(raw, expected):
+    assert db.parse_eur(raw) == expected
+    assert db.parse_eur(db.format_eur(expected)) == expected
+
+
+@pytest.mark.parametrize("raw", [True, 1.2, "1.001", "1e2", "NaN", "01", " 1", "10000000000000000.00", "1."])
+def test_malformed_decimal_rejected(raw):
+    with pytest.raises(ValueError):
+        db.parse_eur(raw)
