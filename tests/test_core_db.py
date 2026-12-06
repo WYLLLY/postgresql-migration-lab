@@ -162,6 +162,13 @@ def test_cutover_fails_closed_under_locked_or_corrupt_rows(dsn):
             db.cutover(dsn)
         assert db.phase(dsn) == "expanded"
     assert db.backfill_batch(dsn, 10) == 1
+    with db.connect(dsn) as c:
+        c.execute("ALTER TABLE accounts DISABLE TRIGGER lab_accounts_canonical_eur")
+        c.execute("UPDATE accounts SET amount_cents=0 WHERE id=2")
+        c.execute("ALTER TABLE accounts ENABLE TRIGGER lab_accounts_canonical_eur")
+    with pytest.raises(db.MigrationNotReady, match="1 mismatched"):
+        db.cutover(dsn)
+    db.mutate(dsn, "repair", 2, 2)
     assert db.cutover(dsn) == {"total": 2, "missing": 0, "mismatched": 0}
     assert db.read(dsn, 1, use_cents=True)["source"] == "cents"
     assert db.read(dsn, 1)["source"] == "legacy"
