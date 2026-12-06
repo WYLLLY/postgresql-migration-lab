@@ -32,3 +32,26 @@ jobs:
           python-version: "3.14"
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest -q -rs
+      - name: Run the paired workload and interrupted migration demo
+        env:
+          MIGRATION_LAB_NAIVE_DSN: postgresql://postgres@127.0.0.1:55439/migration_lab_naive
+          MIGRATION_LAB_PHASED_DSN: postgresql://postgres@127.0.0.1:55439/migration_lab_phased
+          MIGRATION_LAB_DEMO_DSN: postgresql://postgres@127.0.0.1:55439/migration_lab_demo
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          from psycopg import sql
+
+          with psycopg.connect(os.environ["MIGRATION_LAB_TEST_DSN"], autocommit=True) as db:
+              for name in ("migration_lab_naive", "migration_lab_phased", "migration_lab_demo"):
+                  db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+          PY
+          mkdir -p output
+          python -m demo.run --rows 3500 --requests 160 --interval-ms 10 --batch-size 100 > output/demo.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: synthetic-migration-demo
+          path: output/demo.json
+          if-no-files-found: error
+          retention-days: 7
