@@ -1,0 +1,17 @@
+name: postgresql-migration-lab
+
+services:
+  db:
+    image: postgres:17.12-alpine3.24@sha256:34261f594522cf41dfcb76aefd42b9d201098b0e6b23c9c68733f169e4218b6f
+    environment:
+      POSTGRES_DB: migration_lab
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:${MIGRATION_LAB_PG_PORT:-55439}:5432"
+    volumes:
+      - ./infrastructure/init-lab-databases.sql:/docker-entrypoint-initdb.d/10-lab-databases.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "migration_lab"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
