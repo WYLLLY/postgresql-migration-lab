@@ -17,7 +17,7 @@ jobs:
           POSTGRES_DB: migration_lab_core
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
-          - 55439:5432
+          - "127.0.0.1:55439:5432"
         options: >-
           --health-cmd "pg_isready -U postgres -d migration_lab_core"
           --health-interval 2s
