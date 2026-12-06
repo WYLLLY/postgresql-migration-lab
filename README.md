@@ -24,7 +24,8 @@ python -m pytest -q -rs
 
 Set `MIGRATION_LAB_PG_PORT` when the default 55439 is already occupied; update
 the host DSNs correspondingly. Use only a newly provisioned lab database.
-See [the demo guide](docs/demo.md) for reproduction and interpretation.
+See [the demo guide](docs/demo.md) for reproduction and interpretation, and the
+[recorded JSON](examples/verified-demo-macos.json) for one verified native run.
 Use `docker compose down --volumes` only for this disposable project when
 you want to discard its synthetic data.
 
@@ -63,3 +64,13 @@ The [independently reviewed plan](docs/plan.md) defines the milestones and
 acceptance criteria. Functional tests use real PostgreSQL. Controlled lock
 and crash checks are isolated from the measured benchmark. The synthetic
 benchmark results are not evidence about live traffic or payments.
+
+## Reproduction limits
+
+Two API modes run as separate local processes of the same versioned source.
+The rollout kills a backfill worker between transactions; it does not kill
+PostgreSQL. Lock waits are sampled, and the benchmark uses short synthetic
+runs with one connection per application operation. It is not a scaling
+claim. The V2 API exposes integer JSON amounts; real JavaScript clients
+would need lossless handling above their safe integer range. The lab's
+small synthetic amounts do not exercise that consumer limitation.

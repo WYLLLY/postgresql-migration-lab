@@ -1,0 +1,182 @@
+{
+  "settings": {
+    "rows": 12000,
+    "requests": 360,
+    "interval_ms": 8.0,
+    "workers": 6,
+    "batch_size": 200,
+    "seed": 8255,
+    "first": "naive"
+  },
+  "runtime": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "python": "3.14.6"
+  },
+  "distinct_http_processes_per_arm": 2,
+  "paired_traffic_sha256": "a7873c1fdec7060e29dd5b5b769b4d0aecd0b59be1709e18b49bc8030be51ab2",
+  "rollout_traffic_sha256": "6427a14ee371bdf9b57544e9a4355d6f71a5a9c9178576d104418035c8ac8b3f",
+  "measurement_note": "One bounded synthetic run per arm; not a production or downtime SLA.",
+  "naive": {
+    "migration_ms": 45.599,
+    "postgres_version": "17.11 (Homebrew)",
+    "parity_at_cutover": {
+      "total": 12000,
+      "missing": 0,
+      "mismatched": 0
+    },
+    "read_source_after_cutover": "cents",
+    "lock_observer": {
+      "method": "pg_stat_activity same database; wait_event_type=Lock",
+      "sleep_between_samples_ms": 5,
+      "samples": 6,
+      "samples_with_lock_waiters": 5,
+      "peak_observed_waiters": 5,
+      "migration_lock_timeout_ms": 250
+    },
+    "overlapping_attempts": 6,
+    "p95_overlapping_transport_ms": 49.157666973769665,
+    "p99_overlapping_transport_ms": 49.157666973769665,
+    "requests_completing_during_migration": 0,
+    "batched_updates": null,
+    "http": {
+      "offered_requests": 360,
+      "completed_attempts": 360,
+      "outcomes": {
+        "success": 360
+      },
+      "elapsed_seconds": 2.877464,
+      "attempts_per_second": 125.11,
+      "successful_responses_per_second": 125.11,
+      "p95_transport_ms": 6.949834001716226,
+      "p99_transport_ms": 22.008792031556368,
+      "p95_offered_to_done_ms": 10.11199998902157,
+      "p99_offered_to_done_ms": 26.048958010505885,
+      "p99_queue_ms": 4.039083025418222
+    },
+    "reconciliation": {
+      "offered_attempts": 216,
+      "unique_offered_mutations": 196,
+      "acknowledged_attempts": 216,
+      "unique_acknowledged_mutations": 196,
+      "unique_committed_receipts": 196,
+      "committed_without_ack": 0,
+      "offered_without_commit": 0,
+      "final_accounts_checked": 12000,
+      "issues": []
+    }
+  },
+  "phased": {
+    "migration_ms": 438.433,
+    "postgres_version": "17.11 (Homebrew)",
+    "parity_at_cutover": {
+      "total": 12000,
+      "missing": 0,
+      "mismatched": 0
+    },
+    "read_source_after_cutover": "cents",
+    "lock_observer": {
+      "method": "pg_stat_activity same database; wait_event_type=Lock",
+      "sleep_between_samples_ms": 5,
+      "samples": 63,
+      "samples_with_lock_waiters": 0,
+      "peak_observed_waiters": 0,
+      "migration_lock_timeout_ms": 250
+    },
+    "overlapping_attempts": 56,
+    "p95_overlapping_transport_ms": 6.505249999463558,
+    "p99_overlapping_transport_ms": 6.642666005063802,
+    "requests_completing_during_migration": 55,
+    "batched_updates": {
+      "rows_updated": 12000,
+      "transactions_with_progress": 60,
+      "duration_ms": 426.998
+    },
+    "http": {
+      "offered_requests": 360,
+      "completed_attempts": 360,
+      "outcomes": {
+        "success": 360
+      },
+      "elapsed_seconds": 2.880203,
+      "attempts_per_second": 124.991,
+      "successful_responses_per_second": 124.991,
+      "p95_transport_ms": 6.487875012680888,
+      "p99_transport_ms": 7.202750013675541,
+      "p95_offered_to_done_ms": 9.728666045702994,
+      "p99_offered_to_done_ms": 10.377541009802371,
+      "p99_queue_ms": 4.022750013973564
+    },
+    "reconciliation": {
+      "offered_attempts": 216,
+      "unique_offered_mutations": 196,
+      "acknowledged_attempts": 216,
+      "unique_acknowledged_mutations": 196,
+      "unique_committed_receipts": 196,
+      "committed_without_ack": 0,
+      "offered_without_commit": 0,
+      "final_accounts_checked": 12000,
+      "issues": []
+    }
+  },
+  "rollout": {
+    "interruption": {
+      "committed_rows_before_kill": 200,
+      "worker_exit_code": -9
+    },
+    "parity_during_pause": {
+      "total": 12000,
+      "missing": 11788,
+      "mismatched": 0
+    },
+    "parity_before_cutover": {
+      "total": 12000,
+      "missing": 0,
+      "mismatched": 0
+    },
+    "resumed": {
+      "rows_updated": 11788,
+      "transactions_with_progress": 59,
+      "duration_ms": 411.236
+    },
+    "read_routing": {
+      "legacy_before_cutover": "legacy",
+      "v2_after_validated_cutover": "cents",
+      "v2_fallback_after_rollback": "legacy",
+      "v1_after_rollback": "legacy"
+    },
+    "parity_after_rollback": {
+      "total": 12000,
+      "missing": 0,
+      "mismatched": 0
+    },
+    "rollback_preserves_schema": true,
+    "both_http_versions_served_after_each_transition": true,
+    "http": {
+      "offered_requests": 600,
+      "completed_attempts": 600,
+      "outcomes": {
+        "success": 600
+      },
+      "elapsed_seconds": 4.799305,
+      "attempts_per_second": 125.018,
+      "successful_responses_per_second": 125.018,
+      "p95_transport_ms": 6.597833009436727,
+      "p99_transport_ms": 7.426790951285511,
+      "p95_offered_to_done_ms": 9.90004203049466,
+      "p99_offered_to_done_ms": 10.703208041377366,
+      "p99_queue_ms": 4.026167036499828
+    },
+    "reconciliation": {
+      "offered_attempts": 360,
+      "unique_offered_mutations": 328,
+      "acknowledged_attempts": 360,
+      "unique_acknowledged_mutations": 328,
+      "unique_committed_receipts": 328,
+      "committed_without_ack": 0,
+      "offered_without_commit": 0,
+      "final_accounts_checked": 12000,
+      "issues": []
+    }
+  }
+}
