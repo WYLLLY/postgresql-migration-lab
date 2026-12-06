@@ -148,3 +148,73 @@ def test_independent_parity_detects_missing_and_nonmissing_drift(dsn):
     assert db.validate(dsn) == {"total": 3, "missing": 1, "mismatched": 1}
     assert db.backfill_batch(dsn, 3) == 1
     assert db.validate(dsn) == {"total": 3, "missing": 0, "mismatched": 1}
+
+
+def test_cutover_fails_closed_under_locked_or_corrupt_rows(dsn):
+    db.bootstrap(dsn, 2)
+    with pytest.raises(db.MigrationNotReady):
+        db.cutover(dsn)
+    db.expand(dsn)
+    with db.connect(dsn) as blocker:
+        blocker.execute("SELECT id FROM accounts WHERE id=2 FOR UPDATE")
+        assert db.backfill_batch(dsn, 10) == 1
+        with pytest.raises(db.MigrationNotReady):
+            db.cutover(dsn)
+        assert db.phase(dsn) == "expanded"
+    assert db.backfill_batch(dsn, 10) == 1
+    assert db.cutover(dsn) == {"total": 2, "missing": 0, "mismatched": 0}
+    assert db.read(dsn, 1, use_cents=True)["source"] == "cents"
+    assert db.read(dsn, 1)["source"] == "legacy"
+
+
+def test_rollback_routes_v2_to_legacy_during_waiting_mutation(dsn):
+    from time import monotonic, sleep
+
+    db.bootstrap(dsn, 3)
+    db.expand(dsn)
+    db.backfill_batch(dsn, 999)
+    db.cutover(dsn)
+    application_name = "concurrent_" + uuid4().hex
+    operation_dsn = make_conninfo(dsn, application_name=application_name)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.connect(dsn) as blocker:
+            blocker.execute("SELECT id FROM accounts WHERE id=1 FOR UPDATE")
+            waiting = pool.submit(db.mutate, operation_dsn, "during-rollback", 1, -22)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                # Read every sample from a fresh transaction; pg_stat_activity caches within one.
+                with db.connect(dsn) as observer:
+                    entry = observer.execute("""
+                        SELECT wait_event_type FROM pg_stat_activity WHERE application_name=%s
+                    """, (application_name,)).fetchone()
+                if entry and entry["wait_event_type"] == "Lock":
+                    break
+                sleep(0.01)
+            else:
+                pytest.fail("the concurrent mutation never waited on a PostgreSQL lock")
+            assert not waiting.done()
+            db.rollback(dsn)
+            assert db.phase(dsn) == "expanded"
+            assert db.read(dsn, 2, use_cents=True)["source"] == "legacy"
+        assert waiting.result(timeout=5)["amount_cents"] == -22
+    assert db.read(dsn, 1, use_cents=True)["amount_cents"] == -22
+    assert db.validate(dsn) == {"total": 3, "missing": 0, "mismatched": 0}
+    db.cutover(dsn)
+    assert db.read(dsn, 1, use_cents=True)["source"] == "cents"
+
+
+def test_all_at_once_baseline_has_atomic_schema_and_parity(dsn):
+    from psycopg.errors import LockNotAvailable
+
+    db.bootstrap(dsn, 3)
+    db.mutate(dsn, "before-bulk", 3, -789)
+    with db.connect(dsn) as blocker:
+        blocker.execute("LOCK TABLE accounts IN ACCESS SHARE MODE")
+        with pytest.raises(LockNotAvailable):
+            db.migrate_in_one_transaction(dsn, lock_timeout_ms=80)
+    assert db.phase(dsn) == "legacy"
+    assert db.migrate_in_one_transaction(dsn) == {"total": 3, "missing": 0, "mismatched": 0}
+    assert db.phase(dsn) == "cents"
+    assert db.read(dsn, 3, use_cents=True)["amount_cents"] == -789
+    with pytest.raises(db.MigrationNotReady):
+        db.migrate_in_one_transaction(dsn)

@@ -212,3 +212,41 @@ def validate(dsn: str) -> dict:
     """Read direct parity from an MVCC snapshot, independently of batching."""
     with connect(dsn) as c:
         return _validate(c, _phase(c))
+
+
+def _cutover(c) -> dict:
+    active_phase = _phase(c, lock=True)
+    if active_phase == "legacy":
+        raise MigrationNotReady("expand and backfill before cutover")
+    parity = _validate(c, active_phase)
+    if parity["missing"] or parity["mismatched"]:
+        raise MigrationNotReady(f"not ready: {parity['missing']} missing and {parity['mismatched']} mismatched")
+    c.execute("UPDATE migration_state SET phase='cents' WHERE singleton")
+    return parity
+
+
+def cutover(dsn: str, *, lock_timeout_ms: int = 250) -> dict:
+    """Check all rows before switching V2 readers; the bridge remains active."""
+    with connect(dsn) as c:
+        _lock_budget(c, lock_timeout_ms)
+        return _cutover(c)
+
+
+def rollback(dsn: str, *, lock_timeout_ms: int = 250) -> None:
+    """Route V2 readers back to EUR without reverting schema or blocking writers."""
+    with connect(dsn) as c:
+        _lock_budget(c, lock_timeout_ms)
+        if _phase(c, lock=True) == "cents":
+            c.execute("UPDATE migration_state SET phase='expanded' WHERE singleton")
+
+
+def migrate_in_one_transaction(dsn: str, *, lock_timeout_ms: int = 250) -> dict:
+    """Comparator: same schema, trigger and check but with one full update and DDL lock."""
+    with connect(dsn) as c:
+        _lock_budget(c, lock_timeout_ms)
+        if not _expand(c):
+            raise MigrationNotReady("single transaction comparator requires a fresh legacy schema")
+        c.execute("""
+            UPDATE accounts SET amount_cents=(amount_eur * 100)::bigint WHERE amount_cents IS NULL
+        """)
+        return _cutover(c)
