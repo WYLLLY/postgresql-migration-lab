@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
+from unittest.mock import Mock
 import os
 
 from psycopg import sql
@@ -23,6 +24,17 @@ def dsn():
     finally:
         with db.connect(base) as connection:
             connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_connect_requires_utf8_server_encoding(monkeypatch):
+    connection = Mock()
+    connection.info.parameter_status.return_value = "SQL_ASCII"
+    monkeypatch.setattr(db.psycopg, "connect", Mock(return_value=connection))
+
+    with pytest.raises(ValueError, match="UTF-8 encoded"):
+        db.connect("postgresql://127.0.0.1/migration_lab_core")
+
+    connection.close.assert_called_once_with()
 
 
 def test_pre_expansion_legacy_reads_and_exact_receipt(dsn):
