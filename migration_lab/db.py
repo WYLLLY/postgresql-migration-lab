@@ -35,7 +35,13 @@ def connect(dsn: str):
         raise ValueError("hostaddr must match the loopback address")
     if not re.fullmatch(r"migration_lab(?:_[a-z0-9_]+)?", address.get("dbname", "")):
         raise ValueError("use a dedicated migration_lab database")
-    return psycopg.connect(make_conninfo(dsn, hostaddr=hostaddr, connect_timeout=3), row_factory=dict_row)
+    connection = psycopg.connect(
+        make_conninfo(dsn, hostaddr=hostaddr, connect_timeout=3), row_factory=dict_row
+    )
+    if connection.info.parameter_status("server_encoding") != "UTF8":
+        connection.close()
+        raise ValueError("use a UTF-8 encoded migration_lab database")
+    return connection
 
 
 def _require_int(value: int, low: int, high: int, label: str) -> None:

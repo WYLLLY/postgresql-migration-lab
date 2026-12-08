@@ -74,3 +74,6 @@ runs with one connection per application operation. It is not a scaling
 claim. The V2 API exposes integer JSON amounts; real JavaScript clients
 would need lossless handling above their safe integer range. The lab's
 small synthetic amounts do not exercise that consumer limitation.
+
+For a hand-provisioned disposable PostgreSQL instance, create the lab databases
+with UTF-8 server encoding. The connection guard rejects other encodings.
