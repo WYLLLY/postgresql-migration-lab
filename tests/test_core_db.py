@@ -37,6 +37,17 @@ def test_connect_requires_utf8_server_encoding(monkeypatch):
     connection.close.assert_called_once_with()
 
 
+def test_backfill_preparation_rejects_an_index_with_the_wrong_key(dsn):
+    db.bootstrap(dsn, 3)
+    db.expand(dsn)
+    with db.connect(dsn) as connection:
+        connection.execute(
+            "CREATE INDEX lab_pending_backfill ON accounts(version) WHERE amount_cents IS NULL"
+        )
+    with pytest.raises(db.MigrationNotReady, match="unexpected backfill index definition"):
+        db.prepare_backfill_index(dsn)
+
+
 def test_pre_expansion_legacy_reads_and_exact_receipt(dsn):
     db.bootstrap(dsn, 4)
     assert db.phase(dsn) == "legacy"
@@ -237,3 +248,20 @@ def test_all_at_once_baseline_has_atomic_schema_and_parity(dsn):
     assert db.read(dsn, 3, use_cents=True)["amount_cents"] == -789
     with pytest.raises(db.MigrationNotReady):
         db.migrate_in_one_transaction(dsn)
+
+
+def test_backfill_index_is_idempotent_and_preserves_cutover_parity(dsn):
+    db.bootstrap(dsn, 4)
+    with pytest.raises(db.MigrationNotReady):
+        db.prepare_backfill_index(dsn)
+    db.expand(dsn)
+    db.prepare_backfill_index(dsn)
+    db.prepare_backfill_index(dsn)
+    with db.connect(dsn) as c:
+        assert c.execute(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid='lab_pending_backfill'::regclass"
+        ).fetchone()["indisvalid"]
+    assert db.backfill_batch(dsn, 10) == 4
+    assert db.validate(dsn) == {"total": 4, "missing": 0, "mismatched": 0}
+    db.cutover(dsn)
+    assert db.read(dsn, 4, use_cents=True)["amount_cents"] == 4

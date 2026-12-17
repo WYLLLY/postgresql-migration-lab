@@ -77,3 +77,14 @@ small synthetic amounts do not exercise that consumer limitation.
 
 For a hand-provisioned disposable PostgreSQL instance, create the lab databases
 with UTF-8 server encoding. The connection guard rejects other encodings.
+
+Mutation transactions use a 250 ms lock budget and a 750 ms statement budget.
+A database wait or canceled statement returns HTTP 503 with `Retry-After: 1`.
+Repeat the same mutation ID and payload to retrieve the original receipt if
+it committed, or to apply the mutation after the lock clears. These budgets
+apply to PostgreSQL statements, separately from connection establishment.
+
+For larger synthetic runs, call `migration_lab.db.prepare_backfill_index(dsn)`
+after expansion and before backfill. Run it from one operator process. It
+creates a partial index concurrently, with bounded waits, and retries an
+invalid index left by interruption. Parity validation still checks all rows.
