@@ -113,6 +113,9 @@ def mutate(dsn: str, mutation_id: str, account_id: int, amount_cents: int) -> di
     _require_int(account_id, 1, MAX_ID, "account_id")
     canonical = Decimal(format_eur(amount_cents))
     with connect(dsn) as c:
+        # Budget both advisory and row waits before taking either lock.
+        _lock_budget(c, 250)
+        c.execute("SET LOCAL statement_timeout = '750ms'")
         # A hash collision only serializes otherwise independent mutation IDs.
         c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (mutation_id,))
         existing = c.execute("SELECT * FROM mutation_receipts WHERE mutation_id=%s", (mutation_id,)).fetchone()
@@ -181,6 +184,33 @@ def expand(dsn: str, *, lock_timeout_ms: int = 250) -> None:
     with connect(dsn) as c:
         _lock_budget(c, lock_timeout_ms)
         _expand(c)
+
+
+def prepare_backfill_index(dsn: str) -> None:
+    """Optional one-operator index preparation after expansion, with writes open."""
+    with connect(dsn) as c:
+        c.autocommit = True
+        if _phase(c) == "legacy":
+            raise MigrationNotReady("expand before preparing the backfill index")
+        c.execute("SET lock_timeout='250ms'")
+        c.execute("SET statement_timeout='5s'")
+        existing = c.execute("""
+            SELECT i.indisvalid, i.indrelid='accounts'::regclass AS owns_accounts,
+                   pg_get_indexdef(i.indexrelid) AS definition
+            FROM pg_index i WHERE i.indexrelid=to_regclass('lab_pending_backfill')
+        """).fetchone()
+        if existing:
+            if not existing["owns_accounts"] or not existing["definition"].endswith(
+                " USING btree (id) WHERE (amount_cents IS NULL)"
+            ):
+                raise MigrationNotReady("unexpected backfill index definition")
+            if existing["indisvalid"]:
+                return
+            c.execute("DROP INDEX CONCURRENTLY lab_pending_backfill")
+        c.execute("""
+            CREATE INDEX CONCURRENTLY lab_pending_backfill
+            ON accounts(id) WHERE amount_cents IS NULL
+        """)
 
 
 def backfill_batch(dsn: str, batch_size: int) -> int:

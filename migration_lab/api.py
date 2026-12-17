@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Path
 from psycopg import OperationalError
+from psycopg.errors import LockNotAvailable, QueryCanceled
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import db
@@ -48,6 +49,8 @@ def _mutate(account_id: int, mutation_id: str, amount_cents: int) -> dict:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except (LockNotAvailable, QueryCanceled) as exc:
+        raise HTTPException(503, "database busy", headers={"Retry-After": "1"}) from exc
     except OperationalError as exc:
         raise HTTPException(503, "database unavailable") from exc
 
